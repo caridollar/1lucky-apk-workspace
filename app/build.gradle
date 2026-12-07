@@ -7,7 +7,7 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.lucky.aplikasisaya.hmi8"
+        applicationId "com.lucky.aplikasisaya.ox7z"
         minSdk 24
         targetSdk 34
         versionCode 1

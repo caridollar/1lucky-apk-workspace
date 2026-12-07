@@ -1,387 +1,336 @@
 package com.contoh.aplikasiku;
 
-import android.Manifest;
-import android.content.ContentResolver;
-import android.content.ContentValues;
-import android.content.pm.PackageManager;
-import android.graphics.Color;
-import android.media.MediaPlayer;
-import android.media.MediaRecorder;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.provider.MediaStore;
-import android.view.Gravity;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.view.GestureDetector;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 
-import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.OutputStream;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
+import java.util.Random;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final int REQUEST_RECORD_AUDIO = 1001;
+    private static final int TOTAL_ROUNDS = 5;
+    private static final long REACTION_WINDOW_MS = 2800L; // Waktu reaksi pemain (ms)
+    private static final long NEXT_ROUND_DELAY_MS = 2400L;
 
-    private MediaRecorder mediaRecorder;
-    private MediaPlayer mediaPlayer;
+    private TextToSpeech tts;
+    private boolean isTtsReady = false;
+    private String pendingSpeech = null;
 
-    private boolean isRecording = false;
-    private boolean isPlaying = false;
+    private GestureDetector gestureDetector;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Random random = new Random();
 
-    private File tempRecordingFile;
-    private Uri savedMusicUri;
-    private String savedDisplayName;
+    private final String[] directions = {"kiri", "tengah", "kanan"};
 
-    private Button btnRecord;
-    private Button btnPlay;
-    private TextView tvStatus;
-    private TextView tvFileInfo;
+    private int currentRound = 0;
+    private int savesCount = 0;
+    private int goalsConceded = 0;
+
+    private boolean isGameActive = false;
+    private boolean isWaitingForSave = false;
+    private boolean hasRespondedThisRound = false;
+    private String targetDirection = "tengah";
+
+    private final Runnable reactionTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isGameActive || !isWaitingForSave || hasRespondedThisRound) return;
+            isWaitingForSave = false;
+            goalsConceded++;
+            speak("Terlambat! Gol! Penendang mengarah ke " + targetDirection + ". " + formatScore());
+            scheduleNextRound();
+        }
+    };
+
+    private final Runnable startShotRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isGameActive) return;
+            triggerShot();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        LinearLayout rootLayout = new LinearLayout(this);
-        rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setGravity(Gravity.CENTER);
-        rootLayout.setPadding(48, 48, 48, 48);
-        rootLayout.setBackgroundColor(Color.parseColor("#121212"));
+        // Jaga layar tetap menyala saat bermain
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        TextView tvTitle = new TextView(this);
-        tvTitle.setText("Perekam & Pemutar Suara");
-        tvTitle.setTextSize(22f);
-        tvTitle.setTextColor(Color.WHITE);
-        tvTitle.setGravity(Gravity.CENTER);
-
-        tvStatus = new TextView(this);
-        tvStatus.setText("Status: Siap");
-        tvStatus.setTextSize(16f);
-        tvStatus.setTextColor(Color.parseColor("#BBBBBB"));
-        tvStatus.setGravity(Gravity.CENTER);
-
-        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+        // Buat root layout tanpa XML
+        FrameLayout rootLayout = new FrameLayout(this);
+        rootLayout.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        rootLayout.setBackgroundColor(0xFF0A2E1A); // Hijau gelap
+        rootLayout.setContentDescription(
+                "Game audio sepak bola penalti. Geser kiri untuk kiri, geser kanan untuk kanan, " +
+                "ketuk sekali untuk tengah, ketuk dua kali untuk mengulang info."
         );
-        statusParams.topMargin = 24;
-        tvStatus.setLayoutParams(statusParams);
 
-        btnRecord = new Button(this);
-        btnRecord.setText("Mulai Rekam");
-        btnRecord.setTextSize(16f);
-        btnRecord.setTextColor(Color.WHITE);
-        btnRecord.setBackgroundColor(Color.parseColor("#D32F2F"));
-        btnRecord.setPadding(64, 32, 64, 32);
+        setupGestureDetector();
 
-        LinearLayout.LayoutParams recordParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        recordParams.topMargin = 48;
-        btnRecord.setLayoutParams(recordParams);
-
-        btnPlay = new Button(this);
-        btnPlay.setText("Putar Rekaman");
-        btnPlay.setTextSize(16f);
-        btnPlay.setTextColor(Color.WHITE);
-        btnPlay.setBackgroundColor(Color.parseColor("#1976D2"));
-        btnPlay.setPadding(64, 32, 64, 32);
-        btnPlay.setEnabled(false);
-        btnPlay.setAlpha(0.5f);
-
-        LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        playParams.topMargin = 24;
-        btnPlay.setLayoutParams(playParams);
-
-        tvFileInfo = new TextView(this);
-        tvFileInfo.setText("Folder Publik: Music/-\nFile: -");
-        tvFileInfo.setTextSize(12f);
-        tvFileInfo.setTextColor(Color.parseColor("#888888"));
-        tvFileInfo.setGravity(Gravity.CENTER);
-
-        LinearLayout.LayoutParams infoParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-        );
-        infoParams.topMargin = 48;
-        tvFileInfo.setLayoutParams(infoParams);
-
-        rootLayout.addView(tvTitle);
-        rootLayout.addView(tvStatus);
-        rootLayout.addView(btnRecord);
-        rootLayout.addView(btnPlay);
-        rootLayout.addView(tvFileInfo);
+        rootLayout.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                if (gestureDetector.onTouchEvent(event)) {
+                    return true;
+                }
+                if (event.getAction() == MotionEvent.ACTION_UP) {
+                    v.performClick();
+                }
+                return true;
+            }
+        });
 
         setContentView(rootLayout);
+        initTextToSpeech();
+    }
 
-        btnRecord.setOnClickListener(v -> {
-            if (isPlaying) {
-                stopPlayback();
-            }
-            if (!isRecording) {
-                if (hasMicPermission()) {
-                    startRecording();
-                } else {
-                    requestMicPermission();
+    private void initTextToSpeech() {
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            @Override
+            public void onInit(int status) {
+                if (status == TextToSpeech.SUCCESS) {
+                    Locale indo = new Locale("id", "ID");
+                    int result = tts.setLanguage(indo);
+                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        result = tts.setLanguage(new Locale("id"));
+                    }
+
+                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        isTtsReady = false;
+                        return;
+                    }
+
+                    tts.setSpeechRate(1.05f);
+                    tts.setPitch(1.0f);
+                    isTtsReady = true;
+
+                    if (pendingSpeech != null) {
+                        String textToSay = pendingSpeech;
+                        pendingSpeech = null;
+                        speak(textToSay);
+                    } else {
+                        startNewGame();
+                    }
                 }
-            } else {
-                stopRecordingAndPublish();
-            }
-        });
-
-        btnPlay.setOnClickListener(v -> {
-            if (isRecording) {
-                Toast.makeText(this, "Hentikan rekaman terlebih dahulu", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (!isPlaying) {
-                startPlayback();
-            } else {
-                stopPlayback();
             }
         });
     }
 
-    private boolean hasMicPermission() {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                == PackageManager.PERMISSION_GRANTED;
+    private void setupGestureDetector() {
+        gestureDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            private static final int SWIPE_THRESHOLD = 90;
+            private static final int SWIPE_VELOCITY_THRESHOLD = 90;
+
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (!isGameActive) {
+                    startNewGame();
+                    return true;
+                }
+                handlePlayerMove("tengah");
+                return true;
+            }
+
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (!isGameActive) {
+                    startNewGame();
+                    return true;
+                }
+                String statusInfo = "Tendangan ke " + currentRound + " dari " + TOTAL_ROUNDS + ". " +
+                        formatScore() + ". " +
+                        "Geser kiri untuk kiri, geser kanan untuk kanan, ketuk sekali untuk tengah.";
+                speak(statusInfo);
+                return true;
+            }
+
+            @Override
+            public void onLongPress(MotionEvent e) {
+                handler.removeCallbacksAndMessages(null);
+                isGameActive = false;
+                isWaitingForSave = false;
+                speak("Permainan direset. Ketuk layar kapan saja untuk mulai dari awal.");
+            }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
+                if (e1 == null || e2 == null) return false;
+
+                float diffX = e2.getX() - e1.getX();
+                float diffY = e2.getY() - e1.getY();
+
+                if (Math.abs(diffX) > Math.abs(diffY)
+                        && Math.abs(diffX) > SWIPE_THRESHOLD
+                        && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
+
+                    if (!isGameActive) {
+                        startNewGame();
+                        return true;
+                    }
+
+                    if (diffX < 0) {
+                        handlePlayerMove("kiri");
+                    } else {
+                        handlePlayerMove("kanan");
+                    }
+                    return true;
+                }
+                return false;
+            }
+        });
     }
 
-    private void requestMicPermission() {
-        ActivityCompat.requestPermissions(
-                this,
-                new String[]{Manifest.permission.RECORD_AUDIO},
-                REQUEST_RECORD_AUDIO
+    private void startNewGame() {
+        handler.removeCallbacksAndMessages(null);
+        currentRound = 0;
+        savesCount = 0;
+        goalsConceded = 0;
+        isGameActive = true;
+        isWaitingForSave = false;
+        hasRespondedThisRound = false;
+
+        speak(
+                "Selamat datang di Penalti Audio! Anda adalah penjaga gawang dalam " + TOTAL_ROUNDS + " tendangan. " +
+                "Geser kiri untuk menepis ke kiri, geser kanan untuk ke kanan, ketuk sekali untuk ke tengah. " +
+                "Ketuk dua kali untuk mengulang info. Bersiap!"
         );
+
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (isGameActive) {
+                    nextRound();
+                }
+            }
+        }, 4200L);
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode,
-                                           @NonNull String[] permissions,
-                                           @NonNull int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQUEST_RECORD_AUDIO) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                startRecording();
-            } else {
-                Toast.makeText(this, "Izin mikrofon ditolak", Toast.LENGTH_LONG).show();
-                tvStatus.setText("Status: Izin mikrofon ditolak");
-            }
-        }
-    }
+    private void nextRound() {
+        if (!isGameActive) return;
 
-    private void startRecording() {
-        // Rekam dulu ke file cache internal agar MediaRecorder menulis header secara stabil
-        tempRecordingFile = new File(getCacheDir(), "temp_rec_" + System.currentTimeMillis() + ".m4a");
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            mediaRecorder = new MediaRecorder(this);
-        } else {
-            mediaRecorder = new MediaRecorder();
-        }
-
-        try {
-            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            mediaRecorder.setAudioSamplingRate(44100);
-            mediaRecorder.setAudioEncodingBitRate(128000);
-            mediaRecorder.setOutputFile(tempRecordingFile.getAbsolutePath());
-
-            mediaRecorder.prepare();
-            mediaRecorder.start();
-
-            isRecording = true;
-            btnRecord.setText("Stop Rekam");
-            btnRecord.setBackgroundColor(Color.parseColor("#424242"));
-            setPlayButtonEnabled(false);
-            tvStatus.setText("Status: Sedang merekam...");
-        } catch (IOException | IllegalStateException e) {
-            releaseRecorder();
-            Toast.makeText(this, "Gagal merekam: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            tvStatus.setText("Status: Error saat merekam");
-        }
-    }
-
-    private void stopRecordingAndPublish() {
-        if (mediaRecorder != null) {
-            try {
-                mediaRecorder.stop();
-            } catch (RuntimeException ignored) {
-            }
-            releaseRecorder();
-        }
-
-        isRecording = false;
-        btnRecord.setText("Mulai Rekam");
-        btnRecord.setBackgroundColor(Color.parseColor("#D32F2F"));
-
-        if (tempRecordingFile != null && tempRecordingFile.exists() && tempRecordingFile.length() > 0) {
-            savedMusicUri = saveFileToPublicMusic(tempRecordingFile);
-            if (savedMusicUri != null) {
-                tvStatus.setText("Status: Tersimpan ke folder Music");
-                tvFileInfo.setText("Folder Publik: Music/\nFile: " + savedDisplayName);
-                setPlayButtonEnabled(true);
-                Toast.makeText(this, "Tersimpan di Music/" + savedDisplayName, Toast.LENGTH_SHORT).show();
-            } else {
-                tvStatus.setText("Status: Gagal menyimpan ke folder Music");
-            }
-            // Bersihkan file sementara
-            if (!tempRecordingFile.delete()) {
-                tempRecordingFile.deleteOnExit();
-            }
-        } else {
-            tvStatus.setText("Status: Rekaman kosong");
-        }
-    }
-
-    private Uri saveFileToPublicMusic(File sourceFile) {
-        String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        // Ekstensi .m4a sesuai format AAC/MPEG_4; jika ingin .mp3 perlu encoder LAME
-        savedDisplayName = "REC_" + timestamp + ".m4a";
-
-        ContentResolver resolver = getContentResolver();
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Audio.Media.DISPLAY_NAME, savedDisplayName);
-        values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4");
-        values.put(MediaStore.Audio.Media.IS_MUSIC, 1);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC);
-            values.put(MediaStore.Audio.Media.IS_PENDING, 1);
-        }
-
-        Uri collection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                ? MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                : MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
-
-        Uri itemUri = resolver.insert(collection, values);
-        if (itemUri == null) {
-            return null;
-        }
-
-        try (FileInputStream fis = new FileInputStream(sourceFile);
-             OutputStream os = resolver.openOutputStream(itemUri)) {
-            if (os == null) {
-                resolver.delete(itemUri, null, null);
-                return null;
-            }
-            byte[] buffer = new byte[8192];
-            int bytesRead;
-            while ((bytesRead = fis.read(buffer)) != -1) {
-                os.write(buffer, 0, bytesRead);
-            }
-            os.flush();
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentValues publishValues = new ContentValues();
-                publishValues.put(MediaStore.Audio.Media.IS_PENDING, 0);
-                resolver.update(itemUri, publishValues, null, null);
-            }
-            return itemUri;
-        } catch (IOException e) {
-            resolver.delete(itemUri, null, null);
-            return null;
-        }
-    }
-
-    private void startPlayback() {
-        if (savedMusicUri == null) {
-            Toast.makeText(this, "Belum ada file rekaman", Toast.LENGTH_SHORT).show();
+        currentRound++;
+        if (currentRound > TOTAL_ROUNDS) {
+            finishGame();
             return;
         }
 
-        releasePlayer();
-        mediaPlayer = new MediaPlayer();
+        isWaitingForSave = false;
+        hasRespondedThisRound = false;
+        targetDirection = directions[random.nextInt(directions.length)];
 
-        try {
-            mediaPlayer.setDataSource(this, savedMusicUri);
-            mediaPlayer.prepare();
-            mediaPlayer.start();
+        speak("Tendangan ke " + currentRound + ". Penendang mengambil ancang-ancang...");
 
-            isPlaying = true;
-            btnPlay.setText("Stop Putar");
-            btnPlay.setBackgroundColor(Color.parseColor("#424242"));
-            tvStatus.setText("Status: Memutar " + savedDisplayName);
-
-            mediaPlayer.setOnCompletionListener(mp -> {
-                stopPlayback();
-                tvStatus.setText("Status: Selesai diputar");
-            });
-        } catch (IOException | IllegalStateException e) {
-            releasePlayer();
-            Toast.makeText(this, "Gagal memutar rekaman: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
+        handler.postDelayed(startShotRunnable, 1300L);
     }
 
-    private void stopPlayback() {
-        releasePlayer();
-        isPlaying = false;
-        btnPlay.setText("Putar Rekaman");
-        btnPlay.setBackgroundColor(Color.parseColor("#1976D2"));
-        if (!isRecording && savedMusicUri != null) {
-            tvStatus.setText("Status: Siap diputar");
-        }
+    private void triggerShot() {
+        if (!isGameActive) return;
+
+        isWaitingForSave = true;
+        hasRespondedThisRound = false;
+
+        speak("Bola ditendang! Tepislah!");
+        handler.removeCallbacks(reactionTimeoutRunnable);
+        handler.postDelayed(reactionTimeoutRunnable, REACTION_WINDOW_MS);
     }
 
-    private void setPlayButtonEnabled(boolean enabled) {
-        btnPlay.setEnabled(enabled);
-        btnPlay.setAlpha(enabled ? 1.0f : 0.5f);
+    private void handlePlayerMove(String playerDirection) {
+        if (!isGameActive) return;
+
+        if (!isWaitingForSave) {
+            speak("Terlalu cepat! Tunggu aba-aba bola ditendang.");
+            return;
+        }
+
+        if (hasRespondedThisRound) {
+            return;
+        }
+
+        hasRespondedThisRound = true;
+        isWaitingForSave = false;
+        handler.removeCallbacks(reactionTimeoutRunnable);
+
+        if (playerDirection.equals(targetDirection)) {
+            savesCount++;
+            speak("Tepis! Penyelamatan luar biasa ke arah " + playerDirection + "! " + formatScore());
+        } else {
+            goalsConceded++;
+            speak("Gol! Anda melompat ke " + playerDirection + ", sedangkan bola masuk ke " + targetDirection + ". " + formatScore());
+        }
+
+        scheduleNextRound();
     }
 
-    private void releaseRecorder() {
-        if (mediaRecorder != null) {
-            mediaRecorder.reset();
-            mediaRecorder.release();
-            mediaRecorder = null;
-        }
+    private void scheduleNextRound() {
+        handler.removeCallbacks(nextRoundRunnable);
+        handler.postDelayed(nextRoundRunnable, NEXT_ROUND_DELAY_MS);
     }
 
-    private void releasePlayer() {
-        if (mediaPlayer != null) {
-            try {
-                if (mediaPlayer.isPlaying()) {
-                    mediaPlayer.stop();
-                }
-            } catch (IllegalStateException ignored) {
-            }
-            mediaPlayer.reset();
-            mediaPlayer.release();
-            mediaPlayer = null;
+    private final Runnable nextRoundRunnable = new Runnable() {
+        @Override
+        public void run() {
+            nextRound();
         }
+    };
+
+    private void finishGame() {
+        isGameActive = false;
+        isWaitingForSave = false;
+        handler.removeCallbacksAndMessages(null);
+
+        String verdict;
+        if (savesCount >= 4) {
+            verdict = "Luar biasa! Anda pahlawan di bawah mistar gawang!";
+        } else if (savesCount >= 2) {
+            verdict = "Permainan yang cukup solid!";
+        } else {
+            verdict = "Jangan menyerah, latihan lagi pasti makin jago!";
+        }
+
+        speak(
+                "Pertandingan selesai! " + formatScore() + ". " + verdict +
+                " Ketuk layar untuk bermain lagi."
+        );
     }
 
-    @Override
-    protected void onStop() {
-        super.onStop();
-        if (isRecording) {
-            stopRecordingAndPublish();
+    private String formatScore() {
+        return "Tepis " + savesCount + ", kebobolan " + goalsConceded;
+    }
+
+    private void speak(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (!isTtsReady || tts == null) {
+            pendingSpeech = text;
+            return;
         }
-        if (isPlaying) {
-            stopPlayback();
-        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "utterance_" + System.currentTimeMillis());
     }
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+        }
         super.onDestroy();
-        releaseRecorder();
-        releasePlayer();
     }
 }
