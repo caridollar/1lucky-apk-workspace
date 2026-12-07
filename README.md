@@ -1,2 +1,3 @@
-# 1lucky-apk-workspace
-Workspace build APK oleh Lucky APK Builder (GitHub Actions)
+# Aplikasi Saya
+
+Dibangun otomatis menggunakan Lucky APK Builder & GitHub Actions.
