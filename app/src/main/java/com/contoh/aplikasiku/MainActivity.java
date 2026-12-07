@@ -1,13 +1,15 @@
 package com.contoh.aplikasiku;
 
+import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.View;
@@ -34,12 +36,14 @@ public class MainActivity extends AppCompatActivity {
     private String pendingSpeech = null;
 
     private final List<TextToSpeech.EngineInfo> availableEngines = new ArrayList<>();
-    private int currentEngineIndex = 0;
+    private int menuEngineIndex = 0;
+    private int activeEngineIndex = -1;
+    private boolean isInTtsMenu = false;
 
     private GestureDetector gestureDetector;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Random random = new Random();
-    private final ExecutorService synthExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService synthExecutor = Executors.newCachedThreadPool();
 
     private final String[] directions = {"kiri", "tengah", "kanan"};
 
@@ -55,7 +59,7 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable reactionTimeoutRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!isGameActive || !isWaitingForSave || hasRespondedThisRound) return;
+            if (!isGameActive || isInTtsMenu || !isWaitingForSave || hasRespondedThisRound) return;
             isWaitingForSave = false;
             goalsConceded++;
             playSynthGoal();
@@ -67,7 +71,7 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable startShotRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!isGameActive) return;
+            if (!isGameActive || isInTtsMenu) return;
             triggerShot();
         }
     };
@@ -75,7 +79,9 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable nextRoundRunnable = new Runnable() {
         @Override
         public void run() {
-            nextRound();
+            if (!isInTtsMenu) {
+                nextRound();
+            }
         }
     };
 
@@ -83,6 +89,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         FrameLayout rootLayout = new FrameLayout(this);
@@ -92,8 +99,8 @@ public class MainActivity extends AppCompatActivity {
         ));
         rootLayout.setBackgroundColor(0xFF0A2E1A);
         rootLayout.setContentDescription(
-                "Game audio penalti. Geser kiri untuk kiri, geser kanan untuk kanan, " +
-                "ketuk sekali untuk tengah, ketuk dua kali untuk status, geser atas untuk ganti suara TTS."
+                "Game audio penalti. Geser kiri atau kanan untuk menepis, ketuk sekali untuk tengah, " +
+                "geser atas untuk menu pilihan TTS, geser bawah untuk pengaturan TTS sistem."
         );
 
         setupGestureDetector();
@@ -113,12 +120,12 @@ public class MainActivity extends AppCompatActivity {
 
         setContentView(rootLayout);
 
-        // Tes bunyi synthesizer saat aplikasi dibuka
+        // Tes suara peluit synthesizer saat masuk
         playSynthWhistle();
-        initTextToSpeech(null, true);
+        initTextToSpeech(null, true, false);
     }
 
-    private void initTextToSpeech(final String preferredEnginePackage, final boolean autoStartGame) {
+    private void initTextToSpeech(final String preferredEnginePackage, final boolean autoStartGame, final boolean announceSelection) {
         isTtsReady = false;
         if (tts != null) {
             try {
@@ -138,48 +145,19 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
 
-                // Ambil daftar engine TTS yang tersedia di perangkat
-                if (availableEngines.isEmpty()) {
-                    List<TextToSpeech.EngineInfo> engines = tts.getEngines();
-                    if (engines != null && !engines.isEmpty()) {
-                        availableEngines.addAll(engines);
-                        String defaultPkg = tts.getDefaultEngine();
-                        for (int i = 0; i < availableEngines.size(); i++) {
-                            if (availableEngines.get(i).name.equals(defaultPkg)) {
-                                currentEngineIndex = i;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                configureTtsLanguageAndVoice();
-
-                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override
-                    public void onStart(String utteranceId) {
-                    }
-
-                    @Override
-                    public void onDone(String utteranceId) {
-                    }
-
-                    @Override
-                    public void onError(String utteranceId) {
-                    }
-                });
-
+                loadEnginesList();
+                configureTtsLanguage();
                 isTtsReady = true;
 
                 if (pendingSpeech != null) {
                     String toSay = pendingSpeech;
                     pendingSpeech = null;
                     speak(toSay);
+                } else if (announceSelection) {
+                    String label = getEngineLabelAt(menuEngineIndex);
+                    speak("Dipilih " + label + ". Tes suara satu dua tiga. Ketuk dua kali untuk kembali.");
                 } else if (autoStartGame) {
                     startNewGame();
-                } else {
-                    String engineLabel = getCurrentEngineLabel();
-                    speak("Suara TTS diganti ke " + engineLabel + ". Geser ke atas lagi untuk mengganti suara.");
                 }
             }
         };
@@ -191,7 +169,25 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void configureTtsLanguageAndVoice() {
+    private void loadEnginesList() {
+        availableEngines.clear();
+        if (tts != null) {
+            List<TextToSpeech.EngineInfo> engines = tts.getEngines();
+            if (engines != null) {
+                availableEngines.addAll(engines);
+            }
+            String defaultPkg = tts.getDefaultEngine();
+            for (int i = 0; i < availableEngines.size(); i++) {
+                if (availableEngines.get(i).name.equals(defaultPkg)) {
+                    activeEngineIndex = i;
+                    menuEngineIndex = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    private void configureTtsLanguage() {
         if (tts == null) return;
 
         Locale indoId = new Locale("id", "ID");
@@ -200,7 +196,6 @@ public class MainActivity extends AppCompatActivity {
             res = tts.setLanguage(new Locale("id"));
         }
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            // Fallback ke bahasa default engine agar tetap bersuara
             tts.setLanguage(Locale.getDefault());
         }
 
@@ -208,41 +203,112 @@ public class MainActivity extends AppCompatActivity {
         tts.setPitch(1.0f);
     }
 
-    private void cycleTtsEngine() {
-        playSynthClick();
-
-        if (availableEngines.isEmpty()) {
-            // Coba ambil engine lewat TTS sementara jika belum terisi
-            if (tts != null && tts.getEngines() != null) {
-                availableEngines.addAll(tts.getEngines());
-            }
+    private String getEngineLabelAt(int index) {
+        if (availableEngines.isEmpty() || index < 0 || index >= availableEngines.size()) {
+            return "mesin bawaan";
         }
-
-        if (availableEngines.size() <= 1) {
-            speak("Hanya ada satu mesin TTS di perangkat ini. Pastikan paket suara Bahasa Indonesia terpasang di pengaturan TTS Android.");
-            return;
-        }
-
-        currentEngineIndex = (currentEngineIndex + 1) % availableEngines.size();
-        TextToSpeech.EngineInfo nextEngine = availableEngines.get(currentEngineIndex);
-        initTextToSpeech(nextEngine.name, false);
-    }
-
-    private String getCurrentEngineLabel() {
-        if (availableEngines.isEmpty() || currentEngineIndex < 0 || currentEngineIndex >= availableEngines.size()) {
-            return "bawaan";
-        }
-        TextToSpeech.EngineInfo info = availableEngines.get(currentEngineIndex);
+        TextToSpeech.EngineInfo info = availableEngines.get(index);
         if (info.label != null && !info.label.trim().isEmpty()) {
-            return info.label;
+            return info.label.trim();
         }
         return info.name;
     }
 
+    private void enterTtsMenu() {
+        // Jeda timer ronde sementara saat membuka menu TTS
+        handler.removeCallbacks(reactionTimeoutRunnable);
+        handler.removeCallbacks(startShotRunnable);
+        handler.removeCallbacks(nextRoundRunnable);
+        isWaitingForSave = false;
+
+        if (availableEngines.isEmpty() && tts != null && tts.getEngines() != null) {
+            availableEngines.addAll(tts.getEngines());
+        }
+
+        isInTtsMenu = true;
+        playSynthClick();
+
+        if (availableEngines.isEmpty()) {
+            speak("Tidak ada daftar mesin TTS terdeteksi. Geser ke bawah untuk membuka pengaturan TTS Android.");
+            return;
+        }
+
+        menuEngineIndex = Math.max(0, Math.min(menuEngineIndex, availableEngines.size() - 1));
+        StringBuilder sb = new StringBuilder();
+        sb.append("Menu pilihan suara TTS. Ada ").append(availableEngines.size()).append(" mesin terdeteksi: ");
+        for (int i = 0; i < availableEngines.size(); i++) {
+            sb.append(i + 1).append(", ").append(getEngineLabelAt(i));
+            if (i < availableEngines.size() - 1) {
+                sb.append(". ");
+            }
+        }
+        sb.append(". Saat ini di nomor ").append(menuEngineIndex + 1).append(", ").append(getEngineLabelAt(menuEngineIndex)).append(". ");
+        sb.append("Geser kanan untuk berikutnya, geser kiri untuk sebelumnya, ketuk sekali untuk memakai, ketuk dua kali untuk keluar.");
+        speak(sb.toString());
+    }
+
+    private void navigateTtsMenu(int delta) {
+        if (availableEngines.isEmpty()) {
+            speak("Daftar mesin TTS kosong. Geser ke bawah untuk membuka pengaturan TTS Android.");
+            return;
+        }
+        playSynthClick();
+        int size = availableEngines.size();
+        menuEngineIndex = (menuEngineIndex + delta + size) % size;
+        speak("Nomor " + (menuEngineIndex + 1) + ": " + getEngineLabelAt(menuEngineIndex) + ". Ketuk sekali untuk memilih.");
+    }
+
+    private void applySelectedTtsEngine() {
+        if (availableEngines.isEmpty()) {
+            openSystemTtsSettings();
+            return;
+        }
+        playSynthSave();
+        activeEngineIndex = menuEngineIndex;
+        TextToSpeech.EngineInfo selected = availableEngines.get(activeEngineIndex);
+        initTextToSpeech(selected.name, false, true);
+    }
+
+    private void exitTtsMenu() {
+        isInTtsMenu = false;
+        playSynthClick();
+
+        if (!isGameActive) {
+            speak("Keluar dari menu TTS. Ketuk layar untuk memulai permainan.");
+            return;
+        }
+
+        speak("Melanjutkan ronde " + currentRound + ". Bersiap...");
+        handler.postDelayed(startShotRunnable, 1400L);
+    }
+
+    private void openSystemTtsSettings() {
+        playSynthClick();
+        speak("Membuka pengaturan teks ke ucapan sistem.");
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent intent = new Intent("com.android.settings.TTS_SETTINGS");
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception e) {
+                    try {
+                        Intent fallback = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                        fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(fallback);
+                    } catch (Exception ignored) {
+                        speak("Tidak dapat membuka pengaturan secara otomatis.");
+                    }
+                }
+            }
+        }, 700L);
+    }
+
     private void setupGestureDetector() {
         gestureDetector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            private static final int SWIPE_THRESHOLD = 85;
-            private static final int SWIPE_VELOCITY_THRESHOLD = 85;
+            private static final int SWIPE_THRESHOLD = 80;
+            private static final int SWIPE_VELOCITY_THRESHOLD = 80;
 
             @Override
             public boolean onDown(MotionEvent e) {
@@ -251,6 +317,10 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (isInTtsMenu) {
+                    applySelectedTtsEngine();
+                    return true;
+                }
                 if (!isGameActive) {
                     startNewGame();
                     return true;
@@ -261,25 +331,30 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
+                if (isInTtsMenu) {
+                    exitTtsMenu();
+                    return true;
+                }
                 if (!isGameActive) {
                     startNewGame();
                     return true;
                 }
                 playSynthClick();
                 String statusInfo = "Ronde " + currentRound + " dari " + TOTAL_ROUNDS + ". " +
-                        formatScore() + ". Mesin suara: " + getCurrentEngineLabel() + ". " +
-                        "Geser kiri, geser kanan, ketuk sekali tengah, geser atas ganti suara.";
+                        formatScore() + ". Suara aktif: " + getEngineLabelAt(activeEngineIndex) + ". " +
+                        "Geser kiri, geser kanan, ketuk sekali tengah, geser atas menu TTS.";
                 speak(statusInfo);
                 return true;
             }
 
             @Override
             public void onLongPress(MotionEvent e) {
+                isInTtsMenu = false;
                 handler.removeCallbacksAndMessages(null);
                 isGameActive = false;
                 isWaitingForSave = false;
                 playSynthError();
-                speak("Permainan direset. Ketuk layar untuk mulai lagi, atau geser ke atas untuk ganti suara TTS.");
+                speak("Permainan direset. Ketuk layar untuk mulai baru, atau geser atas untuk menu TTS.");
             }
 
             @Override
@@ -289,10 +364,18 @@ public class MainActivity extends AppCompatActivity {
                 float diffX = e2.getX() - e1.getX();
                 float diffY = e2.getY() - e1.getY();
 
-                // Swipe horizontal -> Kiri / Kanan
                 if (Math.abs(diffX) > Math.abs(diffY)
                         && Math.abs(diffX) > SWIPE_THRESHOLD
                         && Math.abs(velocityX) > SWIPE_VELOCITY_THRESHOLD) {
+
+                    if (isInTtsMenu) {
+                        if (diffX > 0) {
+                            navigateTtsMenu(1);
+                        } else {
+                            navigateTtsMenu(-1);
+                        }
+                        return true;
+                    }
 
                     if (!isGameActive) {
                         startNewGame();
@@ -307,11 +390,17 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
 
-                // Swipe ke atas -> Ganti mesin TTS
                 if (Math.abs(diffY) > Math.abs(diffX)
-                        && diffY < -SWIPE_THRESHOLD
+                        && Math.abs(diffY) > SWIPE_THRESHOLD
                         && Math.abs(velocityY) > SWIPE_VELOCITY_THRESHOLD) {
-                    cycleTtsEngine();
+
+                    if (diffY < 0) {
+                        // Geser ke atas -> buka menu pilihan TTS
+                        enterTtsMenu();
+                    } else {
+                        // Geser ke bawah -> buka pengaturan TTS sistem
+                        openSystemTtsSettings();
+                    }
                     return true;
                 }
 
@@ -321,6 +410,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startNewGame() {
+        isInTtsMenu = false;
         handler.removeCallbacksAndMessages(null);
         currentRound = 0;
         savesCount = 0;
@@ -332,13 +422,13 @@ public class MainActivity extends AppCompatActivity {
         playSynthWhistle();
         speak(
                 "Mulai Penalti Audio! " + TOTAL_ROUNDS + " ronde. " +
-                "Geser kiri atau kanan, ketuk sekali tengah. Geser atas untuk ganti suara TTS. Bersiap!"
+                "Geser kiri atau kanan, ketuk sekali tengah. Geser atas untuk menu pilihan TTS. Bersiap!"
         );
 
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                if (isGameActive) {
+                if (isGameActive && !isInTtsMenu) {
                     nextRound();
                 }
             }
@@ -346,7 +436,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void nextRound() {
-        if (!isGameActive) return;
+        if (!isGameActive || isInTtsMenu) return;
 
         currentRound++;
         if (currentRound > TOTAL_ROUNDS) {
@@ -365,7 +455,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void triggerShot() {
-        if (!isGameActive) return;
+        if (!isGameActive || isInTtsMenu) return;
 
         isWaitingForSave = true;
         hasRespondedThisRound = false;
@@ -377,7 +467,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handlePlayerMove(String playerDirection) {
-        if (!isGameActive) return;
+        if (!isGameActive || isInTtsMenu) return;
 
         if (!isWaitingForSave) {
             playSynthError();
@@ -444,26 +534,25 @@ public class MainActivity extends AppCompatActivity {
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "utt_" + System.nanoTime());
     }
 
-    // ==================== AUDIO SYNTHESIZER (AudioTrack PCM) ====================
+    // ==================== AUDIO SYNTHESIZER (MODE_STATIC) ====================
 
     private void playSynthWhistle() {
         synthExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                // Suara peluit: getaran FM / trilled tone ~2600 Hz selama 320 ms
                 int sampleRate = 22050;
-                int durationMs = 320;
+                int durationMs = 360;
                 int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
 
                 for (int i = 0; i < numSamples; i++) {
                     double t = (double) i / sampleRate;
-                    double env = envelope(i, numSamples, 15, 40);
-                    double trill = Math.sin(2.0 * Math.PI * 38.0 * t) * 180.0;
-                    double sample = Math.sin(2.0 * Math.PI * (2550.0 + trill) * t) * env * 0.45;
+                    double env = envelope(i, numSamples, 15, 45);
+                    double trill = Math.sin(2.0 * Math.PI * 36.0 * t) * 200.0;
+                    double sample = Math.sin(2.0 * Math.PI * (2600.0 + trill) * t) * env * 0.7;
                     pcm[i] = (short) (sample * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -472,19 +561,18 @@ public class MainActivity extends AppCompatActivity {
         synthExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                // Langkah ancang-ancang: bunyi pendek rendah 130 Hz selama 80 ms
                 int sampleRate = 22050;
-                int durationMs = 80;
+                int durationMs = 110;
                 int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
 
                 for (int i = 0; i < numSamples; i++) {
                     double t = (double) i / sampleRate;
-                    double env = envelope(i, numSamples, 5, 15);
-                    double sample = Math.sin(2.0 * Math.PI * 130.0 * t) * env * 0.5;
+                    double env = envelope(i, numSamples, 6, 20);
+                    double sample = Math.sin(2.0 * Math.PI * 140.0 * t) * env * 0.75;
                     pcm[i] = (short) (sample * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -493,22 +581,21 @@ public class MainActivity extends AppCompatActivity {
         synthExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                // Tendangan bola: pitch sweep turun 340 Hz -> 65 Hz selama 180 ms
                 int sampleRate = 22050;
-                int durationMs = 180;
+                int durationMs = 220;
                 int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
                 double phase = 0.0;
 
                 for (int i = 0; i < numSamples; i++) {
                     double progress = (double) i / numSamples;
-                    double freq = 340.0 * Math.pow(65.0 / 340.0, progress);
+                    double freq = 360.0 * Math.pow(60.0 / 360.0, progress);
                     phase += (2.0 * Math.PI * freq) / sampleRate;
-                    double env = Math.pow(1.0 - progress, 1.5);
-                    double sample = Math.sin(phase) * env * 0.75;
+                    double env = Math.pow(1.0 - progress, 1.3);
+                    double sample = Math.sin(phase) * env * 0.9;
                     pcm[i] = (short) (sample * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -517,11 +604,11 @@ public class MainActivity extends AppCompatActivity {
         synthExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                // Tepisan sukses: arpeggio naik C5 -> E5 -> G5
                 int sampleRate = 22050;
-                double[] freqs = {523.25, 659.25, 783.99};
-                int noteMs = 95;
-                int totalSamples = (sampleRate * noteMs * freqs.length) / 1000;
+                double[] freqs = {523.25, 659.25, 783.99, 1046.50};
+                int noteMs = 90;
+                int durationMs = noteMs * freqs.length;
+                int totalSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[totalSamples];
 
                 int samplesPerNote = totalSamples / freqs.length;
@@ -530,12 +617,12 @@ public class MainActivity extends AppCompatActivity {
                         int idx = n * samplesPerNote + i;
                         if (idx >= totalSamples) break;
                         double t = (double) i / sampleRate;
-                        double env = envelope(i, samplesPerNote, 5, 20);
-                        double sample = Math.sin(2.0 * Math.PI * freqs[n] * t) * env * 0.55;
+                        double env = envelope(i, samplesPerNote, 5, 18);
+                        double sample = Math.sin(2.0 * Math.PI * freqs[n] * t) * env * 0.75;
                         pcm[idx] = (short) (sample * Short.MAX_VALUE);
                     }
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -544,23 +631,22 @@ public class MainActivity extends AppCompatActivity {
         synthExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                // Gol: nada turun rendah 240 Hz -> 110 Hz selama 340 ms
                 int sampleRate = 22050;
-                int durationMs = 340;
+                int durationMs = 380;
                 int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
                 double phase = 0.0;
 
                 for (int i = 0; i < numSamples; i++) {
                     double progress = (double) i / numSamples;
-                    double freq = 240.0 - (130.0 * progress);
+                    double freq = 250.0 - (140.0 * progress);
                     phase += (2.0 * Math.PI * freq) / sampleRate;
-                    double env = envelope(i, numSamples, 10, 40);
+                    double env = envelope(i, numSamples, 10, 45);
                     double saw = 2.0 * ((phase / (2.0 * Math.PI)) % 1.0) - 1.0;
-                    double sample = (0.6 * Math.sin(phase) + 0.4 * saw) * env * 0.5;
+                    double sample = (0.55 * Math.sin(phase) + 0.45 * saw) * env * 0.7;
                     pcm[i] = (short) (sample * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -570,14 +656,15 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void run() {
                 int sampleRate = 22050;
-                int numSamples = (sampleRate * 45) / 1000;
+                int durationMs = 60;
+                int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
                 for (int i = 0; i < numSamples; i++) {
                     double t = (double) i / sampleRate;
                     double env = 1.0 - ((double) i / numSamples);
-                    pcm[i] = (short) (Math.sin(2.0 * Math.PI * 880.0 * t) * env * 0.35 * Short.MAX_VALUE);
+                    pcm[i] = (short) (Math.sin(2.0 * Math.PI * 920.0 * t) * env * 0.65 * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -587,14 +674,15 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void run() {
                 int sampleRate = 22050;
-                int numSamples = (sampleRate * 160) / 1000;
+                int durationMs = 190;
+                int numSamples = (sampleRate * durationMs) / 1000;
                 short[] pcm = new short[numSamples];
                 for (int i = 0; i < numSamples; i++) {
                     double t = (double) i / sampleRate;
-                    double env = envelope(i, numSamples, 5, 20);
-                    pcm[i] = (short) (Math.sin(2.0 * Math.PI * 165.0 * t) * env * 0.5 * Short.MAX_VALUE);
+                    double env = envelope(i, numSamples, 6, 25);
+                    pcm[i] = (short) (Math.sin(2.0 * Math.PI * 170.0 * t) * env * 0.75 * Short.MAX_VALUE);
                 }
-                writePcmToTrack(pcm, sampleRate);
+                playStaticPcm(pcm, sampleRate, durationMs);
             }
         });
     }
@@ -611,18 +699,12 @@ public class MainActivity extends AppCompatActivity {
         return Math.max(0.0, env);
     }
 
-    private void writePcmToTrack(short[] pcm, int sampleRate) {
+    private void playStaticPcm(short[] pcm, int sampleRate, int durationMs) {
         if (pcm == null || pcm.length == 0) return;
 
         AudioTrack track = null;
         try {
-            int minBuf = AudioTrack.getMinBufferSize(
-                    sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-            );
-            int bufferSize = Math.max(minBuf, pcm.length * 2);
-
+            int byteLength = pcm.length * 2;
             AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -637,13 +719,18 @@ public class MainActivity extends AppCompatActivity {
             track = new AudioTrack(
                     attrs,
                     format,
-                    bufferSize,
-                    AudioTrack.MODE_STREAM,
-                    android.media.AudioManager.AUDIO_SESSION_ID_GENERATE
+                    byteLength,
+                    AudioTrack.MODE_STATIC,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE
             );
 
-            track.play();
             track.write(pcm, 0, pcm.length);
+            track.setVolume(AudioTrack.getMaxVolume());
+            track.play();
+
+            Thread.sleep(durationMs + 40L);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) {
         } finally {
             if (track != null) {
