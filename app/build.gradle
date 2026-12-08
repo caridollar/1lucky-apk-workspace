@@ -3,7 +3,7 @@ plugins {
 }
 
 android {
-    namespace 'com.contoh.aplikasiku'
+    namespace 'com.example'
     compileSdk 34
 
     defaultConfig {
