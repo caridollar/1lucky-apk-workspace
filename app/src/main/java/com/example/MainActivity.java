@@ -14,6 +14,8 @@ import android.content.Intent;
  import android.view.View;
  import android.view.WindowManager;
  import android.widget.FrameLayout;
+ import android.widget.TextView;
+ import android.view.Gravity;
  
  import androidx.appcompat.app.AppCompatActivity;
  
@@ -103,6 +105,20 @@ import android.content.Intent;
                  "Game audio penalti. Geser kiri atau kanan untuk menepis, ketuk sekali untuk tengah, " +
                  "geser atas untuk menu pilihan TTS, geser bawah untuk pengaturan TTS sistem."
          );
+ 
+         TextView headerText = new TextView(this);
+         headerText.setText("Lucky Developer");
+         headerText.setTextSize(22);
+         headerText.setTextColor(0xFFFFFFFF);
+         headerText.setGravity(Gravity.CENTER);
+         headerText.setPadding(0, 24, 0, 24);
+ 
+         FrameLayout.LayoutParams headerParams = new FrameLayout.LayoutParams(
+                 FrameLayout.LayoutParams.MATCH_PARENT,
+                 FrameLayout.LayoutParams.WRAP_CONTENT,
+                 Gravity.TOP
+         );
+         rootLayout.addView(headerText, headerParams);
  
          setupGestureDetector();
  
